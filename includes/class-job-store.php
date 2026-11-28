@@ -8,6 +8,50 @@ defined( 'ABSPATH' ) || exit;
 final class Job_Store {
 
 	public const CLEANUP_HOOK = 'doag_cleanup_job';
+	public const SWEEP_STATE  = 'doag_cleanup_cursor';
+
+	/**
+	 * Independent of the cron option: a consumed one-shot cannot be our only way to find old briefs.
+	 * Freeze each scan's upper bound so steady new submissions cannot starve retries of older rows.
+	 */
+	public static function maybe_sweep(): void {
+		global $wpdb;
+		$state = get_option( self::SWEEP_STATE, array() );
+		if ( ( $state['after'] ?? 0 ) > time() ) {
+			return;
+		}
+		$cursor = (int) ( $state['cursor'] ?? 0 );
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery -- Bounded keyset scan of plugin-owned, non-autoloaded options.
+		$end  = (int) ( $state['end'] ?? $wpdb->get_var( "SELECT MAX(option_id) FROM {$wpdb->options}" ) );
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT option_id, option_name FROM {$wpdb->options} WHERE option_id > %d AND option_id <= %d AND (option_name LIKE %s OR option_name LIKE %s) ORDER BY option_id LIMIT 10",
+				$cursor,
+				$end,
+				$wpdb->esc_like( 'doag_job_' ) . '%',
+				$wpdb->esc_like( 'doag_user_job_' ) . '%'
+			)
+		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery
+		if ( $wpdb->last_error ) {
+			return;
+		}
+		$next = array( 'after' => time() + 10 * MINUTE_IN_SECONDS );
+		if ( 10 === count( $rows ) ) {
+			$next = array(
+				'after'  => time() + MINUTE_IN_SECONDS,
+				'cursor' => (int) end( $rows )->option_id,
+				'end'    => $end,
+			);
+		}
+		update_option( self::SWEEP_STATE, $next, false );
+		foreach ( $rows as $row ) {
+			$id = str_starts_with( $row->option_name, 'doag_job_' ) ? substr( $row->option_name, 9 ) : get_option( $row->option_name );
+			if ( is_string( $id ) && wp_is_uuid( $id, 4 ) ) {
+				self::cleanup( $id );
+			}
+		}
+	}
 
 	public static function create( string $id, array $job ): bool {
 		// Arrange cleanup before publishing the record to a concurrent worker.
@@ -68,42 +112,61 @@ final class Job_Store {
 		return $job;
 	}
 
-	public static function save( string $id, array $job ): bool {
-		// A late worker must not resurrect a record after its retention cleanup.
-		if ( $job['created'] + 30 * MINUTE_IN_SECONDS <= time() || ! is_array( get_option( 'doag_job_' . $id ) ) ) {
-			return false;
-		}
-		return update_option( 'doag_job_' . $id, $job, false );
+	public static function associated_post( string $guid ): ?int {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Recover after an interrupted post insert, even when metadata was never written.
+		$post_id = $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE guid = %s AND post_type = 'post' LIMIT 1", $guid ) );
+		return $wpdb->last_error ? null : (int) $post_id;
 	}
 
-	public static function claim( string $id, array $job ): bool {
-		if ( 'queued' !== ( $job['status'] ?? '' ) ) {
-			return false;
-		}
+	public static function transition( string $id, array $job, array $next ): bool {
 		global $wpdb;
-		$running           = $job;
-		$running['status'] = 'running';
-		$name              = 'doag_job_' . $id;
-		// A stale object-cache reader must not reset an already claimed or completed record.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Compare-and-swap the complete queued record before billing.
-		$claimed = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", maybe_serialize( $running ), $name, maybe_serialize( $job ) ) );
+		$name = 'doag_job_' . $id;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- A stale worker must neither overwrite nor resurrect a job.
+		$claimed = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", maybe_serialize( $next ), $name, maybe_serialize( $job ) ) );
 		wp_cache_delete( $name, 'options' );
 		wp_cache_delete( 'notoptions', 'options' );
 		return 1 === $claimed;
 	}
 
-	public static function delete( string $id ): void {
+	private static function remove_option( string $name, ?string $expected = null ): bool {
 		global $wpdb;
-		$job = get_option( 'doag_job_' . $id );
-		delete_option( 'doag_job_' . $id );
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery -- Confirm removal independently of the object cache; never remove a newer pointer.
+		$deleted = null === $expected
+			? $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", $name ) )
+			: $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $name, $expected ) );
+		wp_cache_delete( $name, 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+		if ( 0 !== $deleted ) {
+			return 1 === $deleted;
+		}
+		$current = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery
+		return ! $wpdb->last_error && ( null === $current || ( null !== $expected && $expected !== $current ) );
+	}
+
+	public static function delete( string $id ): bool {
+		global $wpdb;
+		$name = 'doag_job_' . $id;
+		$job  = get_option( $name );
+		if ( ! self::remove_option( $name ) ) {
+			self::retry_cleanup( $id );
+			return false;
+		}
 		if ( is_array( $job ) ) {
-			$user_key = 'doag_user_job_' . $job['user_id'];
-			// Compare-and-delete: a concurrent enqueue must not lose its newer pointer.
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Conditional deletion must be atomic and bypass option caches.
-			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $user_key, $id ) );
-			if ( 1 === $deleted ) {
-				wp_cache_delete( $user_key, 'options' );
-				wp_cache_delete( 'notoptions', 'options' );
+			$keys = array( 'doag_user_job_' . $job['user_id'] );
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Retry pointer cleanup after the brief was already removed.
+			$keys = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND option_value = %s", $wpdb->esc_like( 'doag_user_job_' ) . '%', $id ) );
+			if ( $wpdb->last_error ) {
+				self::retry_cleanup( $id );
+				return false;
+			}
+		}
+		foreach ( $keys as $user_key ) {
+			if ( ! self::remove_option( $user_key, $id ) ) {
+				self::retry_cleanup( $id );
+				return false;
 			}
 			if ( get_transient( $user_key ) === $id ) {
 				delete_transient( $user_key );
@@ -112,12 +175,25 @@ final class Job_Store {
 		delete_transient( 'doag_job_' . $id );
 		wp_clear_scheduled_hook( self::CLEANUP_HOOK, array( $id ) );
 		wp_clear_scheduled_hook( Background_Generator::HOOK, array( $id ) );
+		return true;
+	}
+
+	private static function retry_cleanup( string $id ): void {
+		if ( ! wp_next_scheduled( self::CLEANUP_HOOK, array( $id ) ) ) {
+			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::CLEANUP_HOOK, array( $id ) );
+		}
 	}
 
 	public static function cleanup( string $id ): void {
-		$job = get_option( 'doag_job_' . $id );
-		if ( is_array( $job ) && $job['created'] + 30 * MINUTE_IN_SECONDS <= time() ) {
-			self::delete( $id );
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- A failed read or stale negative cache entry is not evidence of deletion.
+		$value = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'doag_job_' . $id ) );
+		if ( $wpdb->last_error ) {
+			self::retry_cleanup( $id );
+			return;
+		}
+		$job = maybe_unserialize( $value );
+		if ( ( null === $value || ( is_array( $job ) && $job['created'] + 30 * MINUTE_IN_SECONDS <= time() ) ) && self::delete( $id ) ) {
 			Generation_Lock::release( Generation_Lock::QUEUE, $id );
 		}
 	}

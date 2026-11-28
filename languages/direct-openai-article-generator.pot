@@ -9,7 +9,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-11-01T18:18:14+00:00\n"
+"POT-Creation-Date: 2026-11-28T20:34:29+00:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: direct-openai-article-generator\n"
@@ -35,8 +35,8 @@ msgid "Article Generator"
 msgstr ""
 
 #: admin/class-generator-page.php:32
-#: includes/class-article-service.php:18
-#: includes/class-background-generator.php:20
+#: includes/class-article-service.php:28
+#: includes/class-background-generator.php:22
 msgid "You cannot generate articles."
 msgstr ""
 
@@ -52,92 +52,92 @@ msgstr ""
 msgid "Refresh status"
 msgstr ""
 
-#: admin/class-generator-page.php:79
-msgid "Edit draft"
-msgstr ""
-
-#: admin/class-generator-page.php:79
-msgid "Edit article"
-msgstr ""
-
 #: admin/class-generator-page.php:80
 msgid "Article created. Review facts, links and wording before publication."
 msgstr ""
 
 #: admin/class-generator-page.php:82
+msgid "Edit draft"
+msgstr ""
+
+#: admin/class-generator-page.php:82
+msgid "Edit article"
+msgstr ""
+
+#: admin/class-generator-page.php:87
 msgid "Your brief and configured system prompt will be sent to OpenAI. Each generation can incur API costs. Only administrators with post creation permissions can use this form."
 msgstr ""
 
-#: admin/class-generator-page.php:89
+#: admin/class-generator-page.php:94
 msgid "Topic / working title"
 msgstr ""
 
-#: admin/class-generator-page.php:90
+#: admin/class-generator-page.php:95
 msgid "Target audience"
 msgstr ""
 
-#: admin/class-generator-page.php:91
+#: admin/class-generator-page.php:96
 msgid "Language"
 msgstr ""
 
-#: admin/class-generator-page.php:92
+#: admin/class-generator-page.php:97
 msgid "Target word count"
 msgstr ""
 
-#: admin/class-generator-page.php:93
+#: admin/class-generator-page.php:98
 msgid "Tone"
 msgstr ""
 
-#: admin/class-generator-page.php:94
+#: admin/class-generator-page.php:99
 msgid "Additional instructions"
 msgstr ""
 
-#: admin/class-generator-page.php:95
+#: admin/class-generator-page.php:100
 msgid "Keywords"
 msgstr ""
 
-#: admin/class-generator-page.php:96
+#: admin/class-generator-page.php:101
 msgid "Desired outline"
 msgstr ""
 
-#: admin/class-generator-page.php:97
+#: admin/class-generator-page.php:102
 #: admin/class-settings-page.php:38
 msgid "Model"
 msgstr ""
 
-#: admin/class-generator-page.php:98
+#: admin/class-generator-page.php:103
 msgid "Temperature (optional)"
 msgstr ""
 
-#: admin/class-generator-page.php:115
+#: admin/class-generator-page.php:120
 msgid "Leave empty for the model default. Only set this if your model supports temperature. Models must support Chat Completions and JSON Schema structured output."
 msgstr ""
 
-#: admin/class-generator-page.php:119
+#: admin/class-generator-page.php:124
 msgid "Additional content"
 msgstr ""
 
-#: admin/class-generator-page.php:121
+#: admin/class-generator-page.php:126
 msgid "Generate FAQ"
 msgstr ""
 
-#: admin/class-generator-page.php:122
+#: admin/class-generator-page.php:127
 msgid "Generate meta description"
 msgstr ""
 
-#: admin/class-generator-page.php:123
+#: admin/class-generator-page.php:128
 msgid "Generate SEO title"
 msgstr ""
 
-#: admin/class-generator-page.php:127
+#: admin/class-generator-page.php:132
 msgid "Article status"
 msgstr ""
 
-#: admin/class-generator-page.php:134
+#: admin/class-generator-page.php:139
 msgid "Generate article"
 msgstr ""
 
-#: admin/class-generator-page.php:135
+#: admin/class-generator-page.php:140
 msgid "Queuing your article for background generation…"
 msgstr ""
 
@@ -194,10 +194,6 @@ msgstr ""
 msgid "When you generate an article, your inputs and system prompt are sent directly to OpenAI. An OpenAI API account with billing is required. This plugin has no telemetry, author-side data collection, external tracking scripts or tracking cookies."
 msgstr ""
 
-#: direct-openai-article-generator.php:23
-msgid "Direct OpenAI Article Generator requires PHP 8.1 or newer. Generation is disabled until PHP is upgraded."
-msgstr ""
-
 #: includes/class-article-input.php:14
 msgid "Interested general readers"
 msgstr ""
@@ -222,7 +218,11 @@ msgstr ""
 msgid "Temperature must be empty or a number from 0 to 2."
 msgstr ""
 
-#: includes/class-article-service.php:55
+#: includes/class-article-service.php:23
+msgid "The article was created, but not all processing could be confirmed. Review the existing article and its metadata instead of generating it again."
+msgstr ""
+
+#: includes/class-article-service.php:66
 msgid "The article could not be saved in WordPress. Check database availability before retrying. The API request may have incurred costs."
 msgstr ""
 
@@ -230,32 +230,32 @@ msgstr ""
 msgid "The generated article has an invalid structure or empty content. Please retry."
 msgstr ""
 
-#: includes/class-background-generator.php:28
+#: includes/class-background-generator.php:30
 msgid "An article is already queued or being generated on this site. Wait for it to finish before trying again."
 msgstr ""
 
-#: includes/class-background-generator.php:34
+#: includes/class-background-generator.php:36
 msgid "This form was already submitted or has expired. Review existing posts before trying again."
 msgstr ""
 
-#: includes/class-background-generator.php:45
-#: includes/class-background-generator.php:52
+#: includes/class-background-generator.php:47
+#: includes/class-background-generator.php:55
 msgid "The generation job could not be saved. No API request was made."
 msgstr ""
 
-#: includes/class-background-generator.php:63
+#: includes/class-background-generator.php:65
 msgid "The generation job could not be scheduled. Check WordPress cron configuration. No API request was made."
 msgstr ""
 
-#: includes/class-background-generator.php:77
+#: includes/class-background-generator.php:91
 msgid "Generation did not finish in time. Check existing posts before submitting again; an API request may have incurred costs. Also check WordPress cron and server timeouts."
 msgstr ""
 
-#: includes/class-background-generator.php:99
+#: includes/class-background-generator.php:143
 msgid "The queued job expired before it started. Check WordPress cron configuration. No API request was made."
 msgstr ""
 
-#: includes/class-background-generator.php:111
+#: includes/class-background-generator.php:161
 msgid "Generation stopped unexpectedly. Check existing posts before submitting again; the API request may have incurred costs."
 msgstr ""
 

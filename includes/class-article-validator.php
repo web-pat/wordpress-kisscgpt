@@ -48,8 +48,8 @@ final class Article_Validator {
 			}
 			if ( $input['include_faq'] ) {
 				$clean['faq'][] = array(
-					'question' => self::text( $faq['question'] ),
-					'answer'   => self::text( $faq['answer'] ),
+					'question' => self::faq_text( $faq['question'] ),
+					'answer'   => self::faq_text( $faq['answer'] ),
 				);
 			}
 		}
@@ -64,6 +64,60 @@ final class Article_Validator {
 
 	private static function text( string $text ): string {
 		return str_replace( array( '[', ']' ), array( '&#91;', '&#93;' ), sanitize_text_field( $text ) );
+	}
+
+	private static function faq_text( string $text ): string {
+		// Protect literal percent signs while sanitize_text_field strips markup and whitespace.
+		// Otherwise it deletes URL escapes such as %20. This also round-trips existing "%!".
+		return str_replace( '%!', '%', self::text( str_replace( '%', '%!', $text ) ) );
+	}
+
+	/** Prepare the assembled article and FAQ for WordPress content filters. */
+	public static function post_content( string $content ): string {
+		$parts     = wp_html_split( wp_kses_post( $content ) );
+		$in_anchor = false;
+		$url       = '(https?://[^\s<>"]+)';
+		foreach ( $parts as $i => $part ) {
+			// Odd indexes contain complete tags, including all link attributes.
+			if ( $i % 2 ) {
+				if ( preg_match( '~^<(/?)a\b~i', $part, $tag ) ) {
+					$in_anchor = '' === $tag[1];
+				}
+				continue;
+			}
+			if ( false === stripos( $part, 'http' ) ) {
+				continue;
+			}
+			// WP_Embed recognizes a URL alone in a paragraph or on a complete source line.
+			if ( 0 === strcasecmp( $parts[ $i - 1 ] ?? '', '<p>' ) && 0 === strcasecmp( $parts[ $i + 1 ] ?? '', '</p>' )
+				&& preg_match( '~^(\s*)' . $url . '(\s*)$~i', $part, $paragraph ) ) {
+				$parts[ $i ] = $paragraph[1] . self::url_label( $paragraph[2], $in_anchor ) . $paragraph[3];
+				continue;
+			}
+			// A tag boundary is not a line boundary: require a newline on that side.
+			$start       = 0 === $i ? '^' : '(?<=\n)';
+			$end         = isset( $parts[ $i + 1 ] ) ? '(?=\n)' : '$';
+			$parts[ $i ] = preg_replace_callback(
+				'~' . $start . '([^\S\n]*)' . $url . '([^\S\n]*)' . $end . '~im',
+				static function ( $line ) use ( $in_anchor ) {
+					return $line[1] . self::url_label( $line[2], $in_anchor ) . $line[3];
+				},
+				$part
+			);
+		}
+		return implode( '', $parts );
+	}
+
+	private static function url_label( string $url, bool $in_anchor ): string {
+		$label = esc_html( $url );
+		$href  = esc_url( html_entity_decode( $url, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), array( 'http', 'https' ) );
+		if ( $in_anchor || '' === $href ) {
+			// Do not nest links or re-expose this standalone line to autoembed.
+			return preg_replace( '~^(https?):~i', '$1&#58;', $label );
+		}
+		// esc_url retains IPv6 host brackets. Use KSES-style padded entities, not core's shortcode placeholders.
+		$href = str_replace( array( '[', ']' ), array( '&#091;', '&#093;' ), $href );
+		return '<a href="' . $href . '">' . $label . '</a>';
 	}
 
 	private static function html( string $html ): string {

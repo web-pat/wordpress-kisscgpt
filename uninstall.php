@@ -11,6 +11,7 @@ $doag_cleanup_jobs = static function () {
 		delete_option( $name );
 	}
 	wp_unschedule_hook( 'doag_cleanup_job' );
+	delete_option( 'doag_cleanup_cursor' );
 };
 
 if ( is_multisite() ) {

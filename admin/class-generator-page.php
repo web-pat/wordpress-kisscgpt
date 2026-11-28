@@ -74,10 +74,15 @@ final class Generator_Page {
 			echo '<div class="notice notice-info"><p id="doag-job-pending" role="status">' . esc_html__( 'Your article is queued or generating in the background. You may leave this page. This page refreshes automatically; WordPress cron must be running.', 'direct-openai-article-generator' ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=doag-generator' ) ) . '">' . esc_html__( 'Refresh status', 'direct-openai-article-generator' ) . '</a></p></div></div>';
 			return;
 		}
-		$post_id = $this->job && 'complete' === $this->job['status'] ? (int) $this->job['post_id'] : 0;
-		if ( $post_id && current_user_can( 'edit_post', $post_id ) ) {
-			$label = 'draft' === get_post_status( $post_id ) ? __( 'Edit draft', 'direct-openai-article-generator' ) : __( 'Edit article', 'direct-openai-article-generator' );
-			echo '<div class="notice notice-success"><p>' . esc_html__( 'Article created. Review facts, links and wording before publication.', 'direct-openai-article-generator' ) . ' <a href="' . esc_url( get_edit_post_link( $post_id, 'raw' ) ) . '">' . esc_html( $label ) . '</a></p></div>';
+		$post_id = (int) ( $this->job['post_id'] ?? 0 );
+		if ( $post_id ) {
+			$warning = 'warning' === $this->job['status'];
+			echo '<div class="notice ' . ( $warning ? 'notice-warning' : 'notice-success' ) . '"><p>' . ( $warning ? esc_html( $this->job['warning'] ) : esc_html__( 'Article created. Review facts, links and wording before publication.', 'direct-openai-article-generator' ) );
+			if ( current_user_can( 'edit_post', $post_id ) ) {
+				$label = 'draft' === get_post_status( $post_id ) ? __( 'Edit draft', 'direct-openai-article-generator' ) : __( 'Edit article', 'direct-openai-article-generator' );
+				echo ' <a href="' . esc_url( get_edit_post_link( $post_id, 'raw' ) ) . '">' . esc_html( $label ) . '</a>';
+			}
+			echo '</p></div>';
 		}
 		echo '<p>' . esc_html__( 'Your brief and configured system prompt will be sent to OpenAI. Each generation can incur API costs. Only administrators with post creation permissions can use this form.', 'direct-openai-article-generator' ) . '</p>';
 		echo '<form id="doag-generator" method="post" action="' . esc_url( admin_url( 'admin.php?page=doag-generator' ) ) . '">';

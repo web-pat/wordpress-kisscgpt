@@ -74,6 +74,7 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 			$assert( is_wp_error( $result ) && ! str_contains( $result->get_error_message(), $secret ), 'Safe error for ' . $mode );
 		}
 		$mode = 'ok';
+		( require dirname( DOAG_FILE ) . '/tests/rendering.php' )( $service, $input, $assert );
 		foreach ( array( 'draft', 'pending', 'private' ) as $status ) {
 			$input['status'] = $status;
 			$id              = $service->generate( $input );
@@ -172,6 +173,15 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 			remove_filter( 'pre_option_doag_job_' . $id, $stale_read );
 		}
 		$assert( $before + 1 === $calls && 'complete' === get_option( 'doag_job_' . $id )['status'], 'Stale queued reads cannot reset completion or repeat API call' );
+		$expired_read = static function () use ( $queued_job ) { return array_merge( $queued_job, array( 'created' => time() - 660, 'expires' => time() - 1 ) ); };
+		add_filter( 'pre_option_doag_job_' . $id, $expired_read );
+		try {
+			$jobs->run( $id );
+			$jobs->current();
+		} finally {
+			remove_filter( 'pre_option_doag_job_' . $id, $expired_read );
+		}
+		$assert( $before + 1 === $calls && 'complete' === $jobs->current()['status'], 'Stale expired snapshots cannot overwrite a terminal status' );
 
 		$id    = $enqueue();
 		$throw = static function () use ( $secret ) { throw new RuntimeException( $secret ); };
@@ -184,6 +194,79 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 		$job = $jobs->current();
 		$assert( 'error' === $job['status'] && ! str_contains( $job['error'], $secret ), 'Worker catches extension exceptions without exposing secrets' );
 		$assert( $user === get_current_user_id(), 'Worker restores user after exception' );
+		foreach ( array( 'save_post_post', 'doag_article_created', 'update_post_metadata' ) as $hook ) {
+			$id = $enqueue();
+			$before = $calls;
+			$fail = 'update_post_metadata' === $hook ? static function ( $pre, $post, $key ) { return '_doag_keywords' === $key ? false : $pre; } : $throw;
+			add_filter( $hook, $fail, 10, 3 );
+			try {
+				$jobs->run( $id );
+			} finally {
+				remove_filter( $hook, $fail );
+			}
+			$job = $jobs->current();
+			$assert( 'warning' === $job['status'] && DOAG\Job_Store::associated_post( $job['guid'] ) === $job['post_id'] && ! str_contains( $job['warning'], $secret ), 'Safe post-created warning with correct ID after ' . $hook );
+			$post_ids[] = $job['post_id'];
+			$page = new DOAG\Admin\Generator_Page( $settings, $jobs );
+			$page->load();
+			ob_start();
+			$page->render();
+			$html = ob_get_clean();
+			$assert( str_contains( $html, 'notice-warning' ) && str_contains( $html, esc_url( get_edit_post_link( $job['post_id'], 'raw' ) ) ), 'Post-created warning renders an edit link' );
+			$jobs->run( $id );
+			$assert( $calls === $before + 1, 'Duplicate delivery after warning does not regenerate' );
+		}
+		$id = $enqueue();
+		$before = $calls;
+		$block_finish = static function ( $query ) use ( $id, $wpdb ) {
+			if ( str_starts_with( $query, 'UPDATE ' ) && str_contains( $query, 'doag_job_' . $id ) && str_contains( $query, 'complete' ) ) {
+				return "UPDATE {$wpdb->options} SET option_value = option_value WHERE option_name = 'doag_missing_test'";
+			}
+			return $query;
+		};
+		add_filter( 'query', $block_finish );
+		try {
+			$jobs->run( $id );
+		} finally {
+			remove_filter( 'query', $block_finish );
+		}
+		$job = get_option( 'doag_job_' . $id );
+		$assert( 'running' === $job['status'] && ! DOAG\Generation_Lock::acquire( DOAG\Generation_Lock::QUEUE, 'terminal-test', 60 ), 'Failed terminal storage retains the claim and queue lease' );
+		$assert( ! DOAG\Generation_Lock::acquire( DOAG\Generation_Lock::WORKER, 'terminal-test', 60 ), 'Failed terminal storage retains the worker lease' );
+		$job['expires'] = time() - 1;
+		update_option( 'doag_job_' . $id, $job, false );
+		$jobs->run( $id );
+		$job = $jobs->current();
+		$assert( 'warning' === $job['status'] && 'warning' === get_option( 'doag_job_' . $id )['status'] && $calls === $before + 1, 'Expired status-only recovery finds existing post without HTTP' );
+		$post_ids[] = $job['post_id'];
+		// Fail the authoritative lookup after an insert hook throws; refresh under a changed URL.
+		$id = $enqueue();
+		$before = $calls;
+		$fail_lookup = static function ( $query ) use ( $wpdb ) {
+			return str_contains( $query, "FROM {$wpdb->posts} WHERE guid =" ) ? 'SELECT ID FROM doag_nonexistent_table' : $query;
+		};
+		$quiet = $wpdb->suppress_errors();
+		add_filter( 'query', $fail_lookup );
+		add_action( 'save_post_post', $throw );
+		try {
+			$jobs->run( $id );
+			$job = $jobs->current();
+			$assert( ! empty( $job['uncertain'] ) && ! str_contains( $job['error'], $secret ), 'Lookup failure is not proof that insertion failed' );
+		} finally {
+			remove_action( 'save_post_post', $throw );
+			remove_filter( 'query', $fail_lookup );
+			$wpdb->suppress_errors( $quiet );
+		}
+		$moved_url = static function () { return 'http://different.example.test/'; };
+		add_filter( 'home_url', $moved_url );
+		try {
+			$jobs->run( $id );
+			$job = $jobs->current();
+		} finally {
+			remove_filter( 'home_url', $moved_url );
+		}
+		$assert( 'warning' === $job['status'] && $job['post_id'] === DOAG\Job_Store::associated_post( $job['guid'] ) && $calls === $before + 1, 'Status-only refresh uses the original GUID after a request URL change' );
+		$post_ids[] = $job['post_id'];
 		$id = $enqueue();
 		$job = get_option( 'doag_job_' . $id );
 		$job['created'] = time() - 11 * MINUTE_IN_SECONDS;
@@ -264,6 +347,8 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 			remove_filter( 'query', $reject_claim );
 		}
 		$assert( $before === $calls && 'queued' === get_option( 'doag_job_' . $id )['status'], 'Failed durable claim prevents billable request' );
+		$assert( ! DOAG\Generation_Lock::acquire( DOAG\Generation_Lock::QUEUE, 'claim-test', 60 ), 'Failed claim does not release another worker’s queue slot' );
+		DOAG\Generation_Lock::release( DOAG\Generation_Lock::QUEUE, $id ); // Simulate expiry before the next enqueue.
 		$old_id = $id;
 		$id = $enqueue();
 		DOAG\Job_Store::cleanup( $id );
@@ -272,6 +357,33 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 		$job['created'] = time() - 31 * MINUTE_IN_SECONDS;
 		update_option( 'doag_job_' . $old_id, $job, false );
 		update_option( $user_key, $old_id, false );
+		wp_clear_scheduled_hook( DOAG\Job_Store::CLEANUP_HOOK, array( $old_id ) ); // Cron consumes a one-shot before dispatch.
+		$block_delete = static function ( $query ) use ( $old_id, $wpdb ) {
+			if ( str_starts_with( $query, 'DELETE FROM ' ) && str_contains( $query, 'doag_job_' . $old_id ) ) {
+				return "DELETE FROM {$wpdb->options} WHERE option_name = 'doag_missing_test'";
+			}
+			return $query;
+		};
+		add_filter( 'query', $block_delete );
+		try {
+			do_action( DOAG\Job_Store::CLEANUP_HOOK, $old_id );
+		} finally {
+			remove_filter( 'query', $block_delete );
+		}
+		$assert( is_array( get_option( 'doag_job_' . $old_id ) ) && $old_id === get_option( $user_key ) && false !== wp_next_scheduled( DOAG\Job_Store::CLEANUP_HOOK, array( $old_id ) ), 'Failed brief deletion preserves status and schedules cleanup retry' );
+		$block_pointer = static function ( $query ) use ( $user_key, $wpdb ) {
+			if ( str_starts_with( $query, 'DELETE FROM ' ) && str_contains( $query, $user_key ) ) {
+				return "DELETE FROM {$wpdb->options} WHERE option_name = 'doag_missing_test'";
+			}
+			return $query;
+		};
+		add_filter( 'query', $block_pointer );
+		try {
+			do_action( DOAG\Job_Store::CLEANUP_HOOK, $old_id );
+		} finally {
+			remove_filter( 'query', $block_pointer );
+		}
+		$assert( false === get_option( 'doag_job_' . $old_id ) && $old_id === get_option( $user_key ) && false !== wp_next_scheduled( DOAG\Job_Store::CLEANUP_HOOK, array( $old_id ) ), 'Pointer deletion failure retains cleanup even after brief removal' );
 		$replace_pointer = static function ( $query ) use ( $user_key, $id, &$replace_pointer ) {
 			if ( str_starts_with( $query, 'DELETE FROM ' ) && str_contains( $query, $user_key ) ) {
 				remove_filter( 'query', $replace_pointer );
@@ -294,7 +406,7 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 		update_option( 'doag_job_' . $id, $job, false );
 		$jobs->run( $id );
 		$assert( $before === $calls && false === get_option( 'doag_job_' . $id ) && false === get_option( $user_key ), 'Lazy expiry removes old job and pointer without HTTP' );
-		$assert( ! DOAG\Job_Store::save( $id, $job ) && false === get_option( 'doag_job_' . $id ), 'Late worker cannot resurrect an expired brief' );
+		$assert( ! DOAG\Job_Store::transition( $id, $job, array_merge( $job, array( 'status' => 'error' ) ) ) && false === get_option( 'doag_job_' . $id ), 'Late worker cannot resurrect an expired brief' );
 		$assert( false === wp_next_scheduled( DOAG\Job_Store::CLEANUP_HOOK, array( $id ) ) && false === wp_next_scheduled( DOAG\Background_Generator::HOOK, array( $id ) ), 'Expired job cleanup removes both scheduled events' );
 
 		// Upgrade an outstanding transient-backed job before its first API call.
@@ -331,6 +443,42 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 			remove_filter( 'query', $competing_claim );
 		}
 		$assert( $before + 1 === $calls && 'running' === get_option( 'doag_job_' . $id )['status'], 'Concurrent legacy adoption cannot reset a running claim or repeat HTTP' );
+		// More than one sweep batch, with a retained prefix and no surviving per-job cleanup event.
+		$retained = array();
+		for ( $i = 0; $i < 11; ++$i ) {
+			$fixture = wp_generate_uuid4();
+			$retained[] = $fixture;
+			$job_ids[] = $fixture;
+			add_option( 'doag_job_' . $fixture, $legacy, '', false );
+		}
+		$orphan = wp_generate_uuid4();
+		$job_ids[] = $orphan;
+		$expired = array_merge( $legacy, array( 'created' => time() - 31 * MINUTE_IN_SECONDS ) );
+		$assert( DOAG\Job_Store::create( $orphan, $expired ), 'Orphan fixture has a primary cleanup event' );
+		$due = wp_next_scheduled( DOAG\Job_Store::CLEANUP_HOOK, array( $orphan ) );
+		wp_unschedule_event( $due, DOAG\Job_Store::CLEANUP_HOOK, array( $orphan ) );
+		$reject_delete = static function ( $query ) use ( $orphan, $wpdb ) {
+			return str_starts_with( $query, 'DELETE FROM ' ) && str_contains( $query, $orphan ) ? "DELETE FROM {$wpdb->options} WHERE option_name = 'doag_missing_test'" : $query;
+		};
+		add_filter( 'query', $reject_delete );
+		add_filter( 'pre_schedule_event', $block_cleanup, 10, 2 );
+		try {
+			do_action( DOAG\Job_Store::CLEANUP_HOOK, $orphan );
+		} finally {
+			remove_filter( 'query', $reject_delete );
+			remove_filter( 'pre_schedule_event', $block_cleanup );
+		}
+		$assert( false === wp_next_scheduled( DOAG\Job_Store::CLEANUP_HOOK, array( $orphan ) ) && is_array( get_option( 'doag_job_' . $orphan ) ), 'Consumed cleanup plus rejected retry leaves a discoverable orphan' );
+		delete_option( DOAG\Job_Store::SWEEP_STATE );
+		DOAG\Job_Store::maybe_sweep();
+		$assert( is_array( get_option( 'doag_job_' . $orphan ) ) && ! empty( get_option( DOAG\Job_Store::SWEEP_STATE )['cursor'] ), 'Independent sweep is bounded and checkpoints its progress' );
+		for ( $i = 0; $i < 10 && get_option( 'doag_job_' . $orphan ); ++$i ) {
+			$state = get_option( DOAG\Job_Store::SWEEP_STATE );
+			$state['after'] = 0;
+			update_option( DOAG\Job_Store::SWEEP_STATE, $state, false );
+			DOAG\Job_Store::maybe_sweep();
+		}
+		$assert( false === get_option( 'doag_job_' . $orphan ) && get_option( 'doag_job_' . $retained[0] ) === $legacy, 'Later sweep batches remove orphan briefs without touching retained ones' );
 		define( 'DIRECT_OPENAI_ARTICLE_GENERATOR_API_KEY', 'sk-config-' . str_repeat( 'y', 32 ) );
 		$assert( DIRECT_OPENAI_ARTICLE_GENERATOR_API_KEY === $settings->api_key(), 'wp-config constant takes precedence' );
 		$assert( '' === $settings->sanitize( array() )['api_key'], 'Saving constant configuration clears stale database secret' );
@@ -342,6 +490,7 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 		add_option( 'doagXjob_test', 'unrelated', '', false );
 		define( 'WP_UNINSTALL_PLUGIN', DOAG_FILE );
 		require dirname( __DIR__ ) . '/uninstall.php';
+		$assert( false === get_option( DOAG\Job_Store::SWEEP_STATE ), 'Uninstall removes per-site sweep checkpoint' );
 		foreach ( $job_ids as $job_id ) {
 			$assert( false === get_option( 'doag_job_' . $job_id ) && false === wp_next_scheduled( DOAG\Job_Store::CLEANUP_HOOK, array( $job_id ) ), 'Uninstall removes durable job and cleanup event' );
 		}
